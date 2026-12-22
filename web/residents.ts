@@ -70,8 +70,23 @@ export async function fetchCard(url: string): Promise<Card | undefined> {
   const timer = setTimeout(() => ctl.abort(), 5000);
   try {
     const r = await fetch(url, { signal: ctl.signal });
-    if (!r.ok) return undefined;
-    const text = await r.text();
+    if (!r.ok || !r.body) {
+      await r.body?.cancel().catch(() => {});
+      return undefined;
+    }
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+      if (text.length > MAX_CARD_CHARS) {
+        await reader.cancel();
+        return undefined;
+      }
+    }
+    text += decoder.decode();
     if (text.length > MAX_CARD_CHARS) return undefined;
     try {
       return cutCard(JSON.parse(text));
