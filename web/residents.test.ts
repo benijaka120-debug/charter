@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cutCard, renderResident, type ResidentRow } from './residents.js';
+import { cutCard, fetchCard, renderResident, type ResidentRow } from './residents.js';
 
 const ROW: ResidentRow = {
   web: 'https://abc.sslip.io',
@@ -89,4 +89,51 @@ test('a row with paidThrough says when the rent is paid through; one without say
   const html = renderResident({ ...ROW, paidThrough: Date.UTC(2026, 11, 14, 9, 55) }, undefined);
   assert.ok(html.includes('rent paid through 2026-12-14 09:55 UTC'));
   assert.equal(renderResident(ROW, undefined).includes('rent paid through'), false);
+});
+
+function stubCardFetch(chunks: Uint8Array[]): { reads: () => number; cancelled: () => boolean; restore: () => void } {
+  let reads = 0;
+  let cancelled = false;
+  const reader = {
+    read: async (): Promise<{ done: boolean; value: Uint8Array | undefined }> =>
+      reads < chunks.length ? { done: false, value: chunks[reads++] } : { done: true, value: undefined },
+    cancel: async (): Promise<void> => { cancelled = true; },
+  };
+  const response = {
+    ok: true,
+    body: { getReader: () => reader },
+    text: async (): Promise<string> => {
+      const decoder = new TextDecoder();
+      let text = '';
+      while (reads < chunks.length) text += decoder.decode(chunks[reads++], { stream: true });
+      return text + decoder.decode();
+    },
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => response) as unknown as typeof fetch;
+  return { reads: () => reads, cancelled: () => cancelled, restore: () => { globalThis.fetch = original; } };
+}
+
+test('fetchCard stops at the card cap while streaming instead of buffering the whole body', async () => {
+  const enc = new TextEncoder();
+  const stub = stubCardFetch([enc.encode('x'.repeat(20_000)), enc.encode('y'.repeat(20_000))]);
+  try {
+    assert.equal(await fetchCard('https://card.example/card.json'), undefined);
+    assert.equal(stub.reads(), 1);
+    assert.equal(stub.cancelled(), true);
+  } finally {
+    stub.restore();
+  }
+});
+
+test('fetchCard parses a card whose multibyte characters are split across chunks', async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ name: 'caf\u00e9', services: [] }));
+  const split = bytes.indexOf(0xc3) + 1;
+  assert.ok(split > 1 && split < bytes.length);
+  const stub = stubCardFetch([bytes.slice(0, split), bytes.slice(split)]);
+  try {
+    assert.deepEqual(await fetchCard('https://card.example/card.json'), { name: 'caf\u00e9', about: '', services: [] });
+  } finally {
+    stub.restore();
+  }
 });
