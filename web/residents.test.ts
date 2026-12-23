@@ -126,6 +126,26 @@ test('fetchCard stops at the card cap while streaming instead of buffering the w
   }
 });
 
+test('fetchCard never decodes more than a cap-sized slice of one oversized chunk', async () => {
+  const enc = new TextEncoder();
+  let maxSlice = 0;
+  class TrackedChunk extends Uint8Array {
+    subarray(begin?: number, end?: number): Uint8Array {
+      maxSlice = Math.max(maxSlice, (end ?? this.length) - (begin ?? 0));
+      return super.subarray(begin, end);
+    }
+  }
+  const stub = stubCardFetch([new TrackedChunk(enc.encode('x'.repeat(1_000_000)))]);
+  try {
+    assert.equal(await fetchCard('https://card.example/card.json'), undefined);
+    assert.equal(stub.reads(), 1);
+    assert.equal(stub.cancelled(), true);
+    assert.ok(maxSlice > 0 && maxSlice <= 16_385, `largest decoded slice was ${maxSlice} bytes`);
+  } finally {
+    stub.restore();
+  }
+});
+
 test('fetchCard parses a card whose multibyte characters are split across chunks', async () => {
   const bytes = new TextEncoder().encode(JSON.stringify({ name: 'caf\u00e9', services: [] }));
   const split = bytes.indexOf(0xc3) + 1;
