@@ -80,10 +80,20 @@ export async function fetchCard(url: string): Promise<Card | undefined> {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      text += decoder.decode(value, { stream: true });
-      if (text.length > MAX_CARD_CHARS) {
-        await reader.cancel();
-        return undefined;
+      // Decode only a cap-sized slice at a time: one oversized chunk must not
+      // be materialized whole before the cap check. Each slice is at most
+      // (remaining room + 1) bytes, so decoded text can pass the cap by at
+      // most one character before we cancel.
+      let offset = 0;
+      while (offset < value.length) {
+        const room = MAX_CARD_CHARS - text.length;
+        const slice = value.subarray(offset, offset + room + 1);
+        offset += slice.length;
+        text += decoder.decode(slice, { stream: true });
+        if (text.length > MAX_CARD_CHARS) {
+          await reader.cancel();
+          return undefined;
+        }
       }
     }
     text += decoder.decode();
